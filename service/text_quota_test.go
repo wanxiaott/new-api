@@ -244,6 +244,116 @@ func TestCalculateTextQuotaSummarySeparatesOpenRouterCacheReadFromPromptBilling(
 	require.Equal(t, 798, summary.Quota)
 }
 
+func TestCalculateTextQuotaSummaryAutoDetectsSeparateCacheTokenSemantic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-5.5",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId: 128,
+		},
+		PriceData: types.PriceData{
+			ModelRatio:      64,
+			CompletionRatio: 6,
+			CacheRatio:      0.21875,
+			GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 0.5},
+		},
+		StartTime: time.Now(),
+	}
+
+	usage := &dto.Usage{
+		PromptTokens:     369,
+		CompletionTokens: 173,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens: 37376,
+		},
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
+
+	require.Equal(t, dto.CacheTokenSemanticSeparate, summary.CacheTokenSemantic)
+	require.Equal(t, 369, summary.NonCachedInputTokens)
+	require.Equal(t, 37745, summary.InputTokensTotal)
+	require.Equal(t, 37745, summary.LogPromptTokens)
+	require.Equal(t, 306656, summary.Quota)
+}
+
+func TestCalculateTextQuotaSummaryHonorsExplicitSeparateCacheTokenSemantic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-5.5",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{
+				CacheTokenSemantic: dto.CacheTokenSemanticSeparate,
+			},
+		},
+		PriceData: types.PriceData{
+			ModelRatio:      1,
+			CompletionRatio: 1,
+			CacheRatio:      0.1,
+			GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 1},
+		},
+		StartTime: time.Now(),
+	}
+
+	usage := &dto.Usage{
+		PromptTokens:     50000,
+		CompletionTokens: 100,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens: 20000,
+		},
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
+
+	require.Equal(t, dto.CacheTokenSemanticSeparate, summary.CacheTokenSemantic)
+	require.Equal(t, 50000, summary.NonCachedInputTokens)
+	require.Equal(t, 70000, summary.InputTokensTotal)
+	require.Equal(t, 70000, summary.LogPromptTokens)
+	require.Equal(t, 52100, summary.Quota)
+}
+
+func TestCalculateTextQuotaSummaryClampsInvalidIncludedCacheTokenSemantic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+
+	relayInfo := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-5.5",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelSetting: dto.ChannelSettings{
+				CacheTokenSemantic: dto.CacheTokenSemanticIncluded,
+			},
+		},
+		PriceData: types.PriceData{
+			ModelRatio:      64,
+			CompletionRatio: 6,
+			CacheRatio:      0.21875,
+			GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 0.5},
+		},
+		StartTime: time.Now(),
+	}
+
+	usage := &dto.Usage{
+		PromptTokens:     369,
+		CompletionTokens: 173,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens: 37376,
+		},
+	}
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
+
+	require.Equal(t, dto.CacheTokenSemanticIncluded, summary.CacheTokenSemantic)
+	require.Equal(t, 0, summary.NonCachedInputTokens)
+	require.Equal(t, 294848, summary.Quota)
+}
+
 func TestCalculateTextQuotaSummarySeparatesOpenRouterCacheCreationFromPromptBilling(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

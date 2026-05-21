@@ -1,12 +1,39 @@
 package dto
 
+type CacheTokenSemantic string
+
+const (
+	// CacheTokenSemanticAuto keeps legacy behavior unless prompt_tokens is
+	// smaller than cached_tokens, which indicates that the upstream likely
+	// reported non-cached input tokens separately.
+	CacheTokenSemanticAuto CacheTokenSemantic = "auto"
+
+	// CacheTokenSemanticIncluded means prompt_tokens is total input tokens and
+	// includes cached_tokens. This is the standard OpenAI-compatible semantic.
+	CacheTokenSemanticIncluded CacheTokenSemantic = "included"
+
+	// CacheTokenSemanticSeparate means prompt_tokens is already non-cached input
+	// tokens, with cached_tokens returned as a separate bucket.
+	CacheTokenSemanticSeparate CacheTokenSemantic = "separate"
+)
+
+func (s ChannelSettings) NormalizedCacheTokenSemantic() CacheTokenSemantic {
+	switch s.CacheTokenSemantic {
+	case CacheTokenSemanticIncluded, CacheTokenSemanticSeparate:
+		return s.CacheTokenSemantic
+	default:
+		return CacheTokenSemanticAuto
+	}
+}
+
 type ChannelSettings struct {
-	ForceFormat            bool   `json:"force_format,omitempty"`
-	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`
-	Proxy                  string `json:"proxy"`
-	PassThroughBodyEnabled bool   `json:"pass_through_body_enabled,omitempty"`
-	SystemPrompt           string `json:"system_prompt,omitempty"`
-	SystemPromptOverride   bool   `json:"system_prompt_override,omitempty"`
+	ForceFormat            bool               `json:"force_format,omitempty"`
+	ThinkingToContent      bool               `json:"thinking_to_content,omitempty"`
+	Proxy                  string             `json:"proxy"`
+	PassThroughBodyEnabled bool               `json:"pass_through_body_enabled,omitempty"`
+	SystemPrompt           string             `json:"system_prompt,omitempty"`
+	SystemPromptOverride   bool               `json:"system_prompt_override,omitempty"`
+	CacheTokenSemantic     CacheTokenSemantic `json:"cache_token_semantic,omitempty"`
 }
 
 type VertexKeyType string

@@ -23,6 +23,10 @@ import (
 
 type textQuotaSummary struct {
 	PromptTokens             int
+	RawPromptTokens          int
+	LogPromptTokens          int
+	InputTokensTotal         int
+	NonCachedInputTokens     int
 	CompletionTokens         int
 	TotalTokens              int
 	CacheTokens              int
@@ -46,6 +50,7 @@ type textQuotaSummary struct {
 	Quota                    int
 	IsClaudeUsageSemantic    bool
 	UsageSemantic            string
+	CacheTokenSemantic       dto.CacheTokenSemantic
 	WebSearchPrice           float64
 	WebSearchCallCount       int
 	ClaudeWebSearchPrice     float64
@@ -79,6 +84,34 @@ func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *d
 		return false
 	}
 	return usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
+}
+
+func resolveCacheTokenSemantic(relayInfo *relaycommon.RelayInfo, promptTokens int, cacheTokens int, isClaudeUsageSemantic bool, legacyClaudeDerived bool) dto.CacheTokenSemantic {
+	if isClaudeUsageSemantic || legacyClaudeDerived {
+		return dto.CacheTokenSemanticSeparate
+	}
+
+	if relayInfo != nil && relayInfo.ChannelMeta != nil {
+		switch relayInfo.ChannelSetting.NormalizedCacheTokenSemantic() {
+		case dto.CacheTokenSemanticIncluded:
+			return dto.CacheTokenSemanticIncluded
+		case dto.CacheTokenSemanticSeparate:
+			return dto.CacheTokenSemanticSeparate
+		}
+	}
+
+	if cacheTokens > 0 && promptTokens < cacheTokens {
+		return dto.CacheTokenSemanticSeparate
+	}
+
+	return dto.CacheTokenSemanticIncluded
+}
+
+func shouldSubtractCachedTokens(cacheTokenSemantic dto.CacheTokenSemantic, isClaudeUsageSemantic bool, legacyClaudeDerived bool) bool {
+	if isClaudeUsageSemantic || legacyClaudeDerived {
+		return false
+	}
+	return cacheTokenSemantic == dto.CacheTokenSemanticIncluded
 }
 
 func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
@@ -183,6 +216,10 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	}
 
 	summary.PromptTokens = usage.PromptTokens
+	summary.RawPromptTokens = usage.PromptTokens
+	summary.LogPromptTokens = usage.PromptTokens
+	summary.InputTokensTotal = usage.PromptTokens
+	summary.NonCachedInputTokens = usage.PromptTokens
 	summary.CompletionTokens = usage.CompletionTokens
 	summary.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	summary.CacheTokens = usage.PromptTokensDetails.CachedTokens
@@ -206,7 +243,11 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			}
 		}
 		summary.PromptTokens -= summary.CacheCreationTokens
+		summary.LogPromptTokens = summary.PromptTokens
+		summary.NonCachedInputTokens = summary.PromptTokens
+		summary.InputTokensTotal = summary.PromptTokens + summary.CacheTokens + cacheWriteTokensTotal(summary)
 	}
+	summary.CacheTokenSemantic = resolveCacheTokenSemantic(relayInfo, summary.PromptTokens, summary.CacheTokens, summary.IsClaudeUsageSemantic, legacyClaudeDerived)
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
 	dCacheTokens := decimal.NewFromInt(int64(summary.CacheTokens))
@@ -234,8 +275,28 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		var cachedTokensWithRatio decimal.Decimal
 		if !dCacheTokens.IsZero() {
-			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+			if shouldSubtractCachedTokens(summary.CacheTokenSemantic, summary.IsClaudeUsageSemantic, legacyClaudeDerived) {
 				baseTokens = baseTokens.Sub(dCacheTokens)
+				summary.NonCachedInputTokens = summary.PromptTokens - summary.CacheTokens
+				if summary.NonCachedInputTokens < 0 {
+					logger.LogWarn(ctx, fmt.Sprintf(
+						"cache token semantic produced negative non-cached tokens: request_id=%s channel_id=%d model=%s prompt_tokens=%d cache_tokens=%d semantic=%s",
+						relayInfo.RequestId,
+						relayInfo.ChannelId,
+						summary.ModelName,
+						summary.PromptTokens,
+						summary.CacheTokens,
+						summary.CacheTokenSemantic,
+					))
+					summary.NonCachedInputTokens = 0
+					baseTokens = decimal.Zero
+				}
+			} else {
+				summary.NonCachedInputTokens = summary.PromptTokens
+				if summary.CacheTokenSemantic == dto.CacheTokenSemanticSeparate && !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+					summary.InputTokensTotal = summary.PromptTokens + summary.CacheTokens
+					summary.LogPromptTokens = summary.InputTokensTotal
+				}
 			}
 			cachedTokensWithRatio = dCacheTokens.Mul(dCacheRatio)
 		}
@@ -448,12 +509,24 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// to cache_creation_tokens.
 		other["cache_write_tokens"] = cacheWriteTokens
 	}
+	if summary.CacheTokens > 0 {
+		other["cache_token_semantic"] = string(summary.CacheTokenSemantic)
+		other["raw_prompt_tokens"] = summary.RawPromptTokens
+		other["total_input_tokens"] = summary.InputTokensTotal
+		other["cached_input_tokens"] = summary.CacheTokens
+		other["non_cached_input_tokens"] = summary.NonCachedInputTokens
+		other["billable_input_tokens"] = summary.NonCachedInputTokens
+		other["billable_cached_tokens"] = summary.CacheTokens
+		other["billable_output_tokens"] = summary.CompletionTokens
+	}
 	if relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && usage != nil && usage.UsageSource != "" && usage.InputTokens > 0 {
 		// input_tokens_total: explicit normalized total input used by the usage log UI.
 		// Only write this field when upstream/current conversion has already provided a
 		// reliable total input value and tagged the usage source. Do not infer it from
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other["input_tokens_total"] = usage.InputTokens
+	} else if relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && summary.InputTokensTotal > 0 {
+		other["input_tokens_total"] = summary.InputTokensTotal
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
@@ -461,7 +534,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
-		PromptTokens:     summary.PromptTokens,
+		PromptTokens:     summary.LogPromptTokens,
 		CompletionTokens: summary.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
