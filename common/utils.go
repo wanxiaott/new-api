@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 )
+
+var requestIDMessagePattern = regexp.MustCompile(`(?i)\s*\(\s*request[\s_-]*id\s*:\s*([^)]+?)\s*\)`)
 
 func OpenBrowser(url string) {
 	var err error
@@ -276,7 +279,35 @@ func Max(a int, b int) int {
 }
 
 func MessageWithRequestId(message string, id string) string {
+	message = StripRequestIdsFromMessage(message)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return message
+	}
+	if message == "" {
+		return fmt.Sprintf("request id: %s", id)
+	}
 	return fmt.Sprintf("%s (request id: %s)", message, id)
+}
+
+func ExtractRequestIdsFromMessage(message string) []string {
+	matches := requestIDMessagePattern.FindAllStringSubmatch(message, -1)
+	ids := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		id := strings.TrimSpace(match[1])
+		if id == "" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func StripRequestIdsFromMessage(message string) string {
+	return strings.TrimSpace(requestIDMessagePattern.ReplaceAllString(message, ""))
 }
 
 func RandomSleep() {

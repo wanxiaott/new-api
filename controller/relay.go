@@ -88,8 +88,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
-			logger.LogError(c, fmt.Sprintf("relay error: %s", newAPIError.Error()))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			errorMessage := normalizeRelayErrorMessage(c, newAPIError)
+			logger.LogError(c, fmt.Sprintf("relay error: %s", errorMessage))
+			newAPIError.SetMessage(common.MessageWithRequestId(errorMessage, requestId))
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				helper.WssError(c, ws, newAPIError.ToOpenAIError())
@@ -260,6 +261,30 @@ func addUsedChannel(c *gin.Context, channelId int) {
 	c.Set("use_channel", useChannel)
 }
 
+func normalizeRelayErrorMessage(c *gin.Context, err *types.NewAPIError) string {
+	if err == nil {
+		return ""
+	}
+	message := err.Error()
+	captureUpstreamRequestIdFromMessage(c, message)
+	strippedMessage := common.StripRequestIdsFromMessage(message)
+	if strippedMessage != message {
+		err.SetMessage(strippedMessage)
+	}
+	return strippedMessage
+}
+
+func captureUpstreamRequestIdFromMessage(c *gin.Context, message string) {
+	if c == nil || strings.TrimSpace(c.GetString(common.UpstreamRequestIdKey)) != "" {
+		return
+	}
+	ids := common.ExtractRequestIdsFromMessage(message)
+	if len(ids) == 0 {
+		return
+	}
+	c.Set(common.UpstreamRequestIdKey, ids[len(ids)-1])
+}
+
 func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 	if request == nil {
 		return &types.TokenCountMeta{}
@@ -354,7 +379,8 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError) {
-	logger.LogError(c, fmt.Sprintf("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, err.Error()))
+	errorMessage := normalizeRelayErrorMessage(c, err)
+	logger.LogError(c, fmt.Sprintf("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, errorMessage))
 	// 不要使用context获取渠道信息，异步处理时可能会出现渠道信息不一致的情况
 	// do not use context to get channel info, there may be inconsistent channel info when processing asynchronously
 	if service.ShouldDisableChannel(err) && channelError.AutoBan {

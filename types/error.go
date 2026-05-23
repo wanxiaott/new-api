@@ -174,23 +174,57 @@ func (e *NewAPIError) MaskSensitiveErrorWithStatusCode() string {
 }
 
 func (e *NewAPIError) SetMessage(message string) {
+	if e == nil {
+		return
+	}
 	e.Err = errors.New(message)
+	switch relayError := e.RelayError.(type) {
+	case OpenAIError:
+		relayError.Message = message
+		e.RelayError = relayError
+	case *OpenAIError:
+		if relayError != nil {
+			relayError.Message = message
+		}
+	case ClaudeError:
+		relayError.Message = message
+		e.RelayError = relayError
+	case *ClaudeError:
+		if relayError != nil {
+			relayError.Message = message
+		}
+	}
 }
 
 func (e *NewAPIError) ToOpenAIError() OpenAIError {
 	var result OpenAIError
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
-		if openAIError, ok := e.RelayError.(OpenAIError); ok {
+		switch openAIError := e.RelayError.(type) {
+		case OpenAIError:
 			result = openAIError
+		case *OpenAIError:
+			if openAIError != nil {
+				result = *openAIError
+			}
 		}
 	case ErrorTypeClaudeError:
-		if claudeError, ok := e.RelayError.(ClaudeError); ok {
+		switch claudeError := e.RelayError.(type) {
+		case ClaudeError:
 			result = OpenAIError{
 				Message: e.Error(),
 				Type:    claudeError.Type,
 				Param:   "",
 				Code:    e.errorCode,
+			}
+		case *ClaudeError:
+			if claudeError != nil {
+				result = OpenAIError{
+					Message: e.Error(),
+					Type:    claudeError.Type,
+					Param:   "",
+					Code:    e.errorCode,
+				}
 			}
 		}
 	default:
@@ -214,15 +248,28 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 	var result ClaudeError
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
-		if openAIError, ok := e.RelayError.(OpenAIError); ok {
+		switch openAIError := e.RelayError.(type) {
+		case OpenAIError:
 			result = ClaudeError{
 				Message: e.Error(),
 				Type:    fmt.Sprintf("%v", openAIError.Code),
 			}
+		case *OpenAIError:
+			if openAIError != nil {
+				result = ClaudeError{
+					Message: e.Error(),
+					Type:    fmt.Sprintf("%v", openAIError.Code),
+				}
+			}
 		}
 	case ErrorTypeClaudeError:
-		if claudeError, ok := e.RelayError.(ClaudeError); ok {
+		switch claudeError := e.RelayError.(type) {
+		case ClaudeError:
 			result = claudeError
+		case *ClaudeError:
+			if claudeError != nil {
+				result = *claudeError
+			}
 		}
 	default:
 		result = ClaudeError{
